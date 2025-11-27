@@ -2,20 +2,23 @@ module bank_core(
     input clk,
     input rst,
 
-    // 버튼 입력
+    // 버튼 입력 (1~12번)
     input btn1, btn2, btn3,
     input btn4, btn5, btn6,
     input btn7, btn8, btn9,
     input btn10, btn11, btn12,
 
+    // DIP 스위치
     input [7:0] dip_sw,
 
+    // 하드웨어 제어 출력
     output servo_pwm,
     output reg piezo_out,
 
     output reg led_p1, output reg led_p2,
     output reg led_r,  output reg led_g, output reg led_b,
 
+    // Top으로 전달할 데이터
     output [31:0] current_cash, 
     output [31:0] current_acct, 
     output reg [31:0] seg_data_out, 
@@ -26,7 +29,7 @@ module bank_core(
     output reg    is_auth_out 
 );
 
-    // 1. 버튼 펄스
+    // 1. 버튼 펄스 생성
     wire p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12;
     trigger T1  (.clk(clk), .btn(btn1),  .pulse(p1));
     trigger T2  (.clk(clk), .btn(btn2),  .pulse(p2));
@@ -62,16 +65,19 @@ module bank_core(
     reg [2:0]  fail_cnt_p1, fail_cnt_p2;
     reg is_auth; 
 
-    wire [31:0] amount = {24'd0, dip_sw} * 10; 
+    // [수정] DIP 스위치 값을 그대로 사용 (1, 2, 4, 8 ... 128)
+    // 기존의 '* 10'을 제거했습니다.
+    wire [31:0] amount = {24'd0, dip_sw}; 
 
-    // [추가] Amount 표시를 위한 BCD 변환 (최대 2550 -> 4자리 BCD)
+    // Amount 표시를 위한 BCD 변환 (최대 255 -> 3자리 BCD)
+    // 7-Segment가 Hex 모드이므로, 여기서 미리 10진수 모양(BCD)으로 쪼개서 보냅니다.
     reg [31:0] amount_bcd;
     always @(*) begin
         amount_bcd = 0;
         amount_bcd[3:0]   = amount % 10;          // 1의 자리
         amount_bcd[7:4]   = (amount / 10) % 10;   // 10의 자리
         amount_bcd[11:8]  = (amount / 100) % 10;  // 100의 자리
-        amount_bcd[15:12] = (amount / 1000) % 10; // 1000의 자리
+        amount_bcd[15:12] = (amount / 1000) % 10; // 1000의 자리 (최대값 255라 0)
     end
 
     // 3. 서보 및 부저
@@ -119,18 +125,17 @@ module bank_core(
         else key_pressed = 0;
     end
 
-    // 5. 7-Segment 데이터 선택 (핵심 변경)
+    // 5. 7-Segment 데이터 선택
     always @(*) begin
         // 비밀번호 입력 중 또는 설정 중
         if (state == S_INIT_P1 || state == S_INIT_P2 || input_len > 0) begin
-            // [수정] 비밀번호(Hex)를 상위 16비트(왼쪽)로 이동
-            // 예: "4567" 입력 -> 0x4567 -> 0x45670000 -> 왼쪽부터 4 5 6 7 표시됨
+            // 비밀번호(Hex)를 상위 16비트(왼쪽)로 이동하여 1234 자리에 표시
             seg_data_out = {pwd_input, 16'd0}; 
         end
         else if (state == S_LOCKED)
             seg_data_out = 32'd0;
         else
-            // [수정] 금액은 BCD로 변환된 값을 표시 (오른쪽 정렬)
+            // 금액은 BCD로 변환된 값을 표시 (10진수처럼 보임)
             seg_data_out = amount_bcd;
     end
 
@@ -161,23 +166,21 @@ module bank_core(
 
             is_auth_out <= is_auth;
 
-            // 비밀번호 입력 처리
+            // 비밀번호 입력 처리 (Hex Shift 방식)
             if ((state == S_INIT_P1) || (state == S_INIT_P2) ||
                 ((state == S_IDLE) && (cur_mode == MODE_WITHDRAW || cur_mode == MODE_TRANSFER) && !is_auth)) begin
                 
                 if (key_pressed && input_len < 4) begin
-                    // [복구] Hex Shift 방식으로 변경 (<<4)
                     pwd_input <= (pwd_input << 4) | key_num;
                     input_len <= input_len + 1;
                 end
                 if (p11 && input_len > 0) begin
-                    // [복구] Hex Shift 방식으로 변경 (>>4)
                     pwd_input <= pwd_input >> 4;
                     input_len <= input_len - 1;
                 end
             end
 
-            // 상태 전이 (기존과 동일)
+            // 상태 전이
             case (state)
                 S_INIT_P1: 
                     if (p12 && input_len == 4) begin
@@ -283,6 +286,7 @@ module bank_core(
         end
     end
 
+    // LED 출력
     always @(*) begin
         led_p1 = ~cur_player;
         led_p2 =  cur_player;
