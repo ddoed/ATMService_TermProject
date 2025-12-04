@@ -9,9 +9,13 @@ module textlcd_driver(
     output reg LCD_RW,
     output reg LCD_E
 );
-    // 1. 문자 출력 간격 (타이핑 속도)
+    // 딜레이 로직 (그대로 유지)
+    reg [5:0] state; 
     reg [19:0] delay_cnt;
-    wire dly = (delay_cnt == 20'd800_000); // 약 16ms 마다 문자 출력
+    
+    // State가 10 미만일 때(초기화 및 프레임 대기)는 16ms, 그 외(쓰기)는 50us
+    wire [19:0] target_delay = (state >= 10) ? 20'd2_500 : 20'd800_000;
+    wire dly = (delay_cnt >= target_delay);
     
     always @(posedge clk or posedge rst) begin
         if (rst) delay_cnt <= 0;
@@ -19,16 +23,12 @@ module textlcd_driver(
         else delay_cnt <= delay_cnt + 1;
     end
 
-    // 2. LCD Enable 펄스 길이 확보용 카운터 (핵심 수정)
-    // 50MHz 기준 50클럭 = 1us (LCD가 인식하기 충분한 시간)
-    reg [7:0] e_cnt; 
+    reg [7:0] e_cnt;
+    localparam FSET  = 8'b00111000;
+    localparam DISP  = 8'b00001100;
+    localparam CLEAR = 8'b00000001;
+    localparam ENTRY = 8'b00000110;
 
-    localparam FSET = 8'b00111000; // Function Set: 8-bit, 2-line, 5x7 dots
-    localparam DISP = 8'b00001100; // Display On
-    localparam CLEAR = 8'b00000001; // Clear Display
-    localparam ENTRY = 8'b00000110; // Entry Mode
-
-    reg [5:0] state;
     reg [5:0] idx;
 
     always @(posedge clk or posedge rst) begin
@@ -40,116 +40,89 @@ module textlcd_driver(
             e_cnt <= 0;
         end else begin
             case(state)
-                // 초기 대기
                 0: if(dly) state <= 1;
-
-                // [명령어 1] Function Set (2줄 모드 설정)
+                // Function Set
                 1: begin 
                     LCD_RS<=0; LCD_DATA<=FSET; 
-                    // Enable 신호를 1us 이상 유지하는 로직 추가
-                    if(e_cnt < 50) begin 
-                        LCD_E <= 1; 
-                        e_cnt <= e_cnt + 1; 
-                    end else begin 
-                        LCD_E <= 0; 
-                        e_cnt <= 0; 
-                        state <= 2; 
-                    end
+                    if(e_cnt < 50) begin LCD_E <= 1; e_cnt <= e_cnt + 1; end 
+                    else begin LCD_E <= 0; e_cnt <= 0; state <= 2; end
                 end
-                2: if(dly) state <= 3; // 명령어 처리 대기
+                2: if(dly) state <= 3;
 
-                // [명령어 2] Display On
+                // Display On
                 3: begin 
                     LCD_RS<=0; LCD_DATA<=DISP; 
                     if(e_cnt < 50) begin LCD_E <= 1; e_cnt <= e_cnt + 1; end 
                     else begin LCD_E <= 0; e_cnt <= 0; state <= 4; end
                 end
                 4: if(dly) state <= 5;
-
-                // [명령어 3] Clear Display
+                
+                // Clear Display (이 부분이 반복되면 깜빡임 발생)
                 5: begin 
                     LCD_RS<=0; LCD_DATA<=CLEAR; 
                     if(e_cnt < 50) begin LCD_E <= 1; e_cnt <= e_cnt + 1; end 
                     else begin LCD_E <= 0; e_cnt <= 0; state <= 6; end
                 end
                 6: if(dly) state <= 7;
-
-                // [명령어 4] Entry Mode
+                
+                // Entry Mode
                 7: begin 
                     LCD_RS<=0; LCD_DATA<=ENTRY; 
                     if(e_cnt < 50) begin LCD_E <= 1; e_cnt <= e_cnt + 1; end 
                     else begin LCD_E <= 0; e_cnt <= 0; state <= 8; end
                 end
+                
+                // [프레임 대기] 
+                // state 8은 'dly' 조건(16ms)을 기다린 후 9로 넘어갑니다.
+                // 반복 루프 시 여기로 돌아오면 화면을 지우지 않고 자연스럽게 갱신됩니다.
                 8: if(dly) state <= 9;
 
-                // ==========================================
-                // Line 1 출력 준비 (주소 설정 0x80)
-                // ==========================================
+                // Line 1 주소 설정
                 9: begin 
                     LCD_RS<=0; LCD_DATA<=8'h80; 
                     if(e_cnt < 50) begin LCD_E <= 1; e_cnt <= e_cnt + 1; end 
                     else begin LCD_E <= 0; e_cnt <= 0; idx <= 0; state <= 10; end
                 end
 
-                // Line 1 데이터 쓰기 루프
+                // Line 1 쓰기
                 10: begin
-                    if(dly) begin // 타이핑 속도에 맞춰 한 글자씩
+                    if(dly) begin 
                         if(idx < 16) begin
-                            LCD_RS <= 1; // 데이터 모드
-                            LCD_DATA <= line1[127 - idx*8 -: 8];
-                            state <= 20; // 펄스 주는 상태로 이동
+                            LCD_RS <= 1; LCD_DATA <= line1[127 - idx*8 -: 8];
+                            state <= 20; 
                         end else begin
-                            state <= 11; // 다 썼으면 줄바꿈
+                            state <= 11; 
                         end
                     end
                 end
-
-                // 데이터 쓰기용 Enable 펄스 발생 (Line 1)
-                20: begin
-                    if(e_cnt < 50) begin 
-                        LCD_E <= 1; 
-                        e_cnt <= e_cnt + 1; 
-                    end else begin 
-                        LCD_E <= 0; 
-                        e_cnt <= 0; 
-                        idx <= idx + 1; // 인덱스 증가
-                        state <= 10;    // 다시 검사 단계로
-                    end
+                20: begin // 펄스
+                    if(e_cnt < 50) begin LCD_E <= 1; e_cnt <= e_cnt + 1; end 
+                    else begin LCD_E <= 0; e_cnt <= 0; idx <= idx + 1; state <= 10; end
                 end
 
-                // ==========================================
-                // Line 2 출력 준비 (주소 설정 0xC0)
-                // ==========================================
+                // Line 2 주소 설정
                 11: begin 
                     LCD_RS<=0; LCD_DATA<=8'hC0; 
                     if(e_cnt < 50) begin LCD_E <= 1; e_cnt <= e_cnt + 1; end 
                     else begin LCD_E <= 0; e_cnt <= 0; idx <= 0; state <= 12; end
                 end
 
-                // Line 2 데이터 쓰기 루프
+                // Line 2 쓰기
                 12: begin
                     if(dly) begin
                         if(idx < 16) begin
-                            LCD_RS <= 1;
-                            LCD_DATA <= line2[127 - idx*8 -: 8];
-                            state <= 21; // 펄스 주는 상태로 이동
+                            LCD_RS <= 1; LCD_DATA <= line2[127 - idx*8 -: 8];
+                            state <= 21; 
                         end else begin
-                            state <= 0; // 처음으로 복귀
+                            // [핵심 수정] 
+                            // state <= 0; // (X) 0으로 가면 화면을 지워서 깜빡임
+                            state <= 8;    // (O) 8로 가서 16ms 대기 후 덮어쓰기 (깜빡임 없음)
                         end
                     end
                 end
-
-                // 데이터 쓰기용 Enable 펄스 발생 (Line 2)
-                21: begin
-                    if(e_cnt < 50) begin 
-                        LCD_E <= 1; 
-                        e_cnt <= e_cnt + 1; 
-                    end else begin 
-                        LCD_E <= 0; 
-                        e_cnt <= 0; 
-                        idx <= idx + 1;
-                        state <= 12;
-                    end
+                21: begin // 펄스
+                    if(e_cnt < 50) begin LCD_E <= 1; e_cnt <= e_cnt + 1; end 
+                    else begin LCD_E <= 0; e_cnt <= 0; idx <= idx + 1; state <= 12; end
                 end
 
             endcase
