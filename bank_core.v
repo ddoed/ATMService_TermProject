@@ -103,7 +103,7 @@ module bank_core(
     bgm_player BGM_UNIT (
         .clk(clk), 
         .rst(rst), 
-        // .song_sel(cur_mode), 
+        .song_sel(cur_mode), 
         .sound_out(bgm_sound)
     );
 
@@ -139,10 +139,11 @@ module bank_core(
                 else if (buzz_type == 2) piezo_out <= b_div[15]; // 실패음
             end 
             // 3. 효과음 없을 때 -> BGM 재생
-            else begin
-                // IDLE 상태(메인화면)라면 BGM 재생 (EARN모드일 때만 나오게 하려면 조건 수정)
-                // 아래 조건은 "EARN 모드일 때만" 재생하도록 설정됨
-                if ((state == S_IDLE) && (cur_mode == MODE_EARN)) begin
+           else begin
+                // [수정된 부분] 
+                // 기존: if ((state == S_IDLE) && (cur_mode == MODE_EARN)) 
+                //[cite_start]// 수정: if (state == S_IDLE) -> IDLE 상태면 모든 모드에서 BGM 재생 [cite: 1]
+                if (state == S_IDLE) begin
                     piezo_out <= bgm_sound; 
                 end else begin
                     piezo_out <= 0;
