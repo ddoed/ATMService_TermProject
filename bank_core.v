@@ -28,6 +28,7 @@ module bank_core(
     output [1:0]  mode_out,
     output reg    is_auth_out 
 );
+
     // =========================================================
     // 1. 버튼 펄스 생성
     // =========================================================
@@ -60,14 +61,15 @@ module bank_core(
 
     reg [2:0] state;
     reg [1:0] cur_mode;
-    reg cur_player;
+    reg cur_player; 
+
     reg [31:0] cash_p1, acct_p1, cash_p2, acct_p2;
     reg [15:0] pwd_p1_set, pwd_p2_set, pwd_input;
     reg [2:0]  input_len;
     reg [2:0]  fail_cnt_p1, fail_cnt_p2;
     reg is_auth; 
 
-    wire [31:0] amount = {24'd0, dip_sw}; 
+    wire [31:0] amount = {24'd0, dip_sw}; // DIP 스위치 그대로 (1배수)
 
     // Amount 표시용 BCD 변환
     reg [31:0] amount_bcd;
@@ -80,27 +82,34 @@ module bank_core(
     end
 
     // =========================================================
-    // 3. 서보 및 BGM 연결
+    // 3. 서보 컨트롤러 및 BGM 플레이어 연결
     // =========================================================
     wire win_zone;
-    wire servo_en = (state == S_IDLE) && (cur_mode == MODE_EARN);
+    
+    // EARN 모드일 때만 서보모터 움직이게 하는 신호
+    wire servo_en = (state == S_IDLE) && (cur_mode == MODE_EARN); 
+
     servo_controller SERVO (
         .clk(clk), 
         .rst(rst), 
-        .en(servo_en),    
+        .en(servo_en),     
         .pwm_out(servo_pwm), 
         .win_zone(win_zone)
     );
 
     wire bgm_sound;
+    // [주의] bgm_player 모듈에 song_sel 포트가 있어야 합니다.
+    // 만약 song_sel 포트가 없는 버전의 bgm_player라면 .song_sel 라인을 지우세요.
     bgm_player BGM_UNIT (
         .clk(clk), 
         .rst(rst), 
+        // .song_sel(cur_mode), 
         .sound_out(bgm_sound)
     );
 
     // =========================================================
-    // 4. Piezo Buzzer
+    // 4. Piezo Buzzer (효과음 + BGM 믹싱)
+    // [수정] 중복된 로직 제거 및 통합
     // =========================================================
     reg [23:0] buzz_timer;
     reg [1:0]  buzz_type;
@@ -117,19 +126,24 @@ module bank_core(
             piezo_out <= 0;
             b_div <= 0;
         end else begin
+            // 1. 효과음 시작 신호 감지
             if (buzz_start) begin
                 buzz_timer <= buzz_timer_next;
                 buzz_type  <= buzz_type_next;
             end 
+            // 2. 효과음 재생 중 (우선순위 높음)
             else if (buzz_timer > 0) begin
                 buzz_timer <= buzz_timer - 1;
                 b_div <= b_div + 1;
-                if (buzz_type == 1) piezo_out <= b_div[14]; 
-                else if (buzz_type == 2) piezo_out <= b_div[15]; 
+                if (buzz_type == 1) piezo_out <= b_div[14]; // 성공음
+                else if (buzz_type == 2) piezo_out <= b_div[15]; // 실패음
             end 
+            // 3. 효과음 없을 때 -> BGM 재생
             else begin
+                // IDLE 상태(메인화면)라면 BGM 재생 (EARN모드일 때만 나오게 하려면 조건 수정)
+                // 아래 조건은 "EARN 모드일 때만" 재생하도록 설정됨
                 if ((state == S_IDLE) && (cur_mode == MODE_EARN)) begin
-                    piezo_out <= bgm_sound;
+                    piezo_out <= bgm_sound; 
                 end else begin
                     piezo_out <= 0;
                 end
@@ -139,7 +153,7 @@ module bank_core(
     end
 
     // =========================================================
-    // 5. 키 입력 및 7-Segment 데이터 설정
+    // 5. 키 입력 및 7-Segment
     // =========================================================
     reg [3:0] key_num;
     reg key_pressed;
@@ -181,6 +195,7 @@ module bank_core(
             is_auth <= 0;
         end else begin
             buzz_start <= 0;
+
             if (p1) begin
                 state <= S_INIT_P1;
                 pwd_input <= 0; input_len <= 0;
@@ -192,9 +207,7 @@ module bank_core(
 
             is_auth_out <= is_auth;
 
-            // -------------------------------------------------------------
-            // [비밀번호 입력 로직]
-            // -------------------------------------------------------------
+            // 비밀번호 입력
             if ((state == S_INIT_P1) || (state == S_INIT_P2) ||
                 ((state == S_IDLE) && (cur_mode == MODE_WITHDRAW || cur_mode == MODE_TRANSFER) && !is_auth)) begin
                 
@@ -203,10 +216,9 @@ module bank_core(
                     pwd_input <= (pwd_input << 4) | key_num;
                     input_len <= input_len + 1;
                 end
-                
-                // 2. [수정됨] BTN11: 백스페이스 기능
+                // 2. 백스페이스 기능 (BTN11)
                 if (p11 && input_len > 0) begin
-                    pwd_input <= pwd_input >> 4; // 4567 -> 0456
+                    pwd_input <= pwd_input >> 4;
                     input_len <= input_len - 1;
                 end
             end
@@ -238,24 +250,21 @@ module bank_core(
                         pwd_input <= 0; input_len <= 0;
                         is_auth <= 0; 
                     end
-                    // 플레이어의 실패 횟수가 0이면 잠김 상태로 이동
                     else if ((!cur_player && fail_cnt_p1==0) || (cur_player && fail_cnt_p2==0))
                         state <= S_LOCKED;
                     else begin
-                        // EARN
+                        // EARN 모드 (게임)
                         if (cur_mode == MODE_EARN && p10) begin
                              buzz_start <= 1;
                              if (win_zone) begin
-                                if (!cur_player) cash_p1 <= cash_p1 + 1;
-                                else cash_p2 <= cash_p2 + 1;
+                                if (!cur_player) cash_p1 <= cash_p1 + 1; else cash_p2 <= cash_p2 + 1;
                                 buzz_type_next <= 1; buzz_timer_next <= 24'd2_500_000;
                              end else begin
-                                buzz_type_next <= 2;
-                                buzz_timer_next <= 24'd5_000_000;
+                                buzz_type_next <= 2; buzz_timer_next <= 24'd5_000_000;
                              end
                         end
 
-                        // DEPOSIT
+                        // DEPOSIT 모드
                         else if (cur_mode == MODE_DEPOSIT && p12) begin
                             if (!cur_player && cash_p1 >= amount) begin
                                 cash_p1<=cash_p1-amount; acct_p1<=acct_p1+amount;
@@ -264,12 +273,11 @@ module bank_core(
                                 cash_p2<=cash_p2-amount; acct_p2<=acct_p2+amount;
                                 buzz_start<=1; buzz_type_next<=1; buzz_timer_next<=24'd5_000_000;
                             end else begin
-                                buzz_start<=1;
-                                buzz_type_next<=2; buzz_timer_next<=24'd50_000_000;
+                                buzz_start<=1; buzz_type_next<=2; buzz_timer_next<=24'd50_000_000;
                             end
                         end
 
-                        // WITHDRAW / TRANSFER
+                        // WITHDRAW / TRANSFER 모드
                         else if (cur_mode == MODE_WITHDRAW || cur_mode == MODE_TRANSFER) begin
                             if (!is_auth) begin
                                 if (p12 && input_len == 4) begin
@@ -281,45 +289,41 @@ module bank_core(
                                         if (!cur_player && fail_cnt_p1 > 0) fail_cnt_p1 <= fail_cnt_p1 - 1;
                                         else if (cur_player && fail_cnt_p2 > 0) fail_cnt_p2 <= fail_cnt_p2 - 1;
                                         buzz_start<=1; buzz_type_next<=2; buzz_timer_next<=24'd50_000_000;
-                                        pwd_input <= 0;
-                                        input_len <= 0;
+                                        pwd_input <= 0; input_len <= 0;
                                     end
                                 end
                             end
                             else if (is_auth && p12) begin
-                                // -------------------------------------------------------------
-                                // [수정됨] 성공 시 MODE_DEPOSIT(입금)으로 이동
-                                // -------------------------------------------------------------
+                                // 출금 모드
                                 if (cur_mode == MODE_WITHDRAW) begin
                                     if (!cur_player && acct_p1 >= amount) begin
                                         acct_p1<=acct_p1-amount; cash_p1<=cash_p1+amount;
                                         buzz_start<=1; buzz_type_next<=1; buzz_timer_next<=24'd5_000_000;
                                         is_auth <= 0; 
-                                        cur_mode <= MODE_DEPOSIT; // 성공 -> 입금 모드
+                                        cur_mode <= MODE_DEPOSIT; // [수정] 성공 시 입금 모드로 이동
                                     end else if (cur_player && acct_p2 >= amount) begin
                                         acct_p2<=acct_p2-amount; cash_p2<=cash_p2+amount;
                                         buzz_start<=1; buzz_type_next<=1; buzz_timer_next<=24'd5_000_000;
                                         is_auth <= 0;
-                                        cur_mode <= MODE_DEPOSIT; // 성공 -> 입금 모드
+                                        cur_mode <= MODE_DEPOSIT; // [수정] 성공 시 입금 모드로 이동
                                     end else begin
-                                        buzz_start<=1;
-                                        buzz_type_next<=2; buzz_timer_next<=24'd50_000_000;
+                                        buzz_start<=1; buzz_type_next<=2; buzz_timer_next<=24'd50_000_000;
                                     end
                                 end 
-                                else begin // MODE_TRANSFER
+                                // 이체 모드
+                                else begin 
                                     if (!cur_player && acct_p1 >= amount) begin
                                         acct_p1<=acct_p1-amount; acct_p2<=acct_p2+amount;
                                         buzz_start<=1; buzz_type_next<=1; buzz_timer_next<=24'd5_000_000;
                                         is_auth <= 0;
-                                        cur_mode <= MODE_DEPOSIT; // 성공 -> 입금 모드
+                                        cur_mode <= MODE_DEPOSIT; // [수정] 성공 시 입금 모드로 이동
                                     end else if (cur_player && acct_p2 >= amount) begin
                                         acct_p2<=acct_p2-amount; acct_p1<=acct_p1+amount;
                                         buzz_start<=1; buzz_type_next<=1; buzz_timer_next<=24'd5_000_000;
                                         is_auth <= 0;
-                                        cur_mode <= MODE_DEPOSIT; // 성공 -> 입금 모드
+                                        cur_mode <= MODE_DEPOSIT; // [수정] 성공 시 입금 모드로 이동
                                     end else begin
-                                        buzz_start<=1;
-                                        buzz_type_next<=2; buzz_timer_next<=24'd50_000_000;
+                                        buzz_start<=1; buzz_type_next<=2; buzz_timer_next<=24'd50_000_000;
                                     end
                                 end
                             end
@@ -327,14 +331,12 @@ module bank_core(
                     end
                 end
                 
-                // -------------------------------------------------------------
-                // [수정됨] 잠김 상태에서 플레이어 전환 가능하도록 변경
-                // -------------------------------------------------------------
+                // [수정] 잠김 상태에서 플레이어 전환 가능
                 S_LOCKED: begin
                     if (p2) begin
                         cur_player <= ~cur_player; // 플레이어 전환
                         pwd_input <= 0; input_len <= 0;
-                        state <= S_IDLE; // IDLE로 보내서 재검사 (새 플레이어도 잠겼으면 다시 여기로 옴)
+                        state <= S_IDLE; // IDLE 상태로 복귀 (해당 플레이어도 잠겼다면 다시 LOCKED로 옴)
                     end
                 end
             endcase
